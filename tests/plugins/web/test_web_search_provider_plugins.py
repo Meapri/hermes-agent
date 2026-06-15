@@ -2,7 +2,7 @@
 
 Covers:
 
-- All bundled web plugins (brave-free, ddgs, searxng, exa, parallel,
+- All bundled web plugins (basic-http, brave-free, ddgs, searxng, exa, parallel,
   tavily, firecrawl, google-antigravity, xai) instantiate and self-report the expected
   capabilities + ABC-derived defaults.
 - Each plugin's ``is_available()`` correctly reflects env-var presence.
@@ -76,6 +76,7 @@ class TestBundledPluginsRegister:
 
         names = sorted(p.name for p in list_providers())
         assert names == [
+            "basic-http",
             "brave-free",
             "ddgs",
             "exa",
@@ -90,6 +91,7 @@ class TestBundledPluginsRegister:
     @pytest.mark.parametrize(
         "plugin_name,expected_search,expected_extract",
         [
+            ("basic-http", False, True),
             ("brave-free", True, False),
             ("ddgs", True, False),
             ("searxng", True, False),
@@ -119,7 +121,7 @@ class TestBundledPluginsRegister:
 
     @pytest.mark.parametrize(
         "plugin_name",
-        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
+        ["basic-http", "brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
     )
     def test_each_plugin_has_name_and_display_name(self, plugin_name: str) -> None:
         _ensure_plugins_loaded()
@@ -132,7 +134,7 @@ class TestBundledPluginsRegister:
 
     @pytest.mark.parametrize(
         "plugin_name",
-        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
+        ["basic-http", "brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
     )
     def test_each_plugin_has_setup_schema(self, plugin_name: str) -> None:
         """``get_setup_schema()`` returns a dict the picker can consume."""
@@ -214,6 +216,14 @@ class TestGoogleAntigravityParsing:
 
 class TestIsAvailable:
     """Each plugin's ``is_available()`` returns False without env config."""
+
+    def test_basic_http_is_available_without_api_key(self) -> None:
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("basic-http")
+        assert p is not None
+        assert p.is_available() is True
 
     def test_brave_free_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _ensure_plugins_loaded()
@@ -368,8 +378,21 @@ class TestRegistryResolution:
 
         monkeypatch.setenv("EXA_API_KEY", "real")
         result = _resolve("brave-free", capability="extract")
-        # Should land on exa (only extract-capable available provider).
+        # Should land on exa rather than the built-in fallback because
+        # configured external extract providers keep priority.
         assert result is not None
+        assert result.name == "exa"
+        assert result.supports_extract() is True
+        assert result.is_available() is True
+
+    def test_extract_without_external_credentials_uses_basic_http(self) -> None:
+        """The built-in extractor prevents search-only backends from blocking URL reads."""
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import _resolve
+
+        result = _resolve("google-antigravity", capability="extract")
+        assert result is not None
+        assert result.name == "basic-http"
         assert result.supports_extract() is True
         assert result.is_available() is True
 
@@ -429,6 +452,14 @@ class TestAsyncExtractDispatch:
         from agent.web_search_registry import get_provider
 
         p = get_provider("tavily")
+        assert p is not None
+        assert inspect.iscoroutinefunction(p.extract) is False
+
+    def test_basic_http_extract_is_sync(self) -> None:
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("basic-http")
         assert p is not None
         assert inspect.iscoroutinefunction(p.extract) is False
 

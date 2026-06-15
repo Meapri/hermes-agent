@@ -1,0 +1,7 @@
+name: web-basic-http
+version: 1.0.0
+description: "Basic built-in URL content extraction over HTTP(S). Search is not supported; extraction needs no API key and follows only public-safe redirects."
+author: Hermes Agent
+kind: backend
+provides_web_providers:
+  - basic-http

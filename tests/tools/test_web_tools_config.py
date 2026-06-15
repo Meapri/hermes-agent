@@ -17,6 +17,15 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 
 
+@pytest.fixture(autouse=True)
+def _disable_google_antigravity_auto_detect(monkeypatch):
+    """Keep backend auto-detect tests independent of local OAuth state."""
+    monkeypatch.setattr(
+        "tools.web_tools._google_antigravity_credentials_available",
+        lambda: False,
+    )
+
+
 class TestFirecrawlClientConfig:
     """Test suite for Firecrawl client initialization."""
 
@@ -566,6 +575,55 @@ class TestWebSearchErrorHandling:
         assert "exception_type" not in result
         assert "exception_chain" not in result
         assert "traceback" not in result
+
+
+class TestWebExtractProviderSelection:
+    """Test suite for web_extract provider routing."""
+
+    @pytest.mark.asyncio
+    async def test_extract_ignores_search_only_grounding_backend(self, monkeypatch):
+        import tools.web_tools
+        import agent.web_search_registry as web_registry
+
+        search_only_provider = MagicMock()
+        search_only_provider.display_name = "Google Antigravity Grounding"
+        search_only_provider.supports_extract.return_value = False
+
+        extract_provider = MagicMock()
+        extract_provider.name = "firecrawl"
+        extract_provider.display_name = "Firecrawl"
+        extract_provider.supports_extract.return_value = True
+
+        async def _extract(urls, format="markdown"):
+            return [
+                {
+                    "url": urls[0],
+                    "title": "Example",
+                    "content": "extracted body",
+                }
+            ]
+
+        extract_provider.extract = _extract
+
+        async def _allow_url(_url):
+            return True
+
+        monkeypatch.setattr(tools.web_tools, "_ensure_web_plugins_loaded", lambda: None)
+        monkeypatch.setattr(tools.web_tools, "_get_extract_backend", lambda: "google-antigravity")
+        monkeypatch.setattr(tools.web_tools, "async_is_safe_url", _allow_url)
+        monkeypatch.setattr(web_registry, "get_provider", lambda _name: search_only_provider)
+        monkeypatch.setattr(web_registry, "get_active_extract_provider", lambda: extract_provider)
+        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+
+        result = json.loads(
+            await tools.web_tools.web_extract_tool(
+                ["https://example.com"],
+                use_llm_processing=False,
+            )
+        )
+
+        assert "success" not in result
+        assert result["results"][0]["content"] == "extracted body"
 
 
 class TestCheckWebApiKey:

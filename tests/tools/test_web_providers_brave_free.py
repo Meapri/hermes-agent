@@ -8,7 +8,7 @@ Covers:
 - _is_backend_available("brave-free") integration
 - _get_backend() recognizes "brave-free" as a valid configured backend
 - check_web_api_key() includes brave-free in availability check
-- web_extract returns a search-only error when brave-free is active
+- web_extract asks for an extract-capable backend when brave-free is active
 """
 from __future__ import annotations
 
@@ -18,6 +18,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.tools.conftest import register_all_web_providers
+
+
+@pytest.fixture(autouse=True)
+def _disable_google_antigravity_auto_detect(monkeypatch):
+    """Keep backend auto-detect tests independent of local OAuth state."""
+    monkeypatch.setattr(
+        "tools.web_tools._google_antigravity_credentials_available",
+        lambda: False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +247,7 @@ class TestBraveFreeBackendWiring:
 
 
 # ---------------------------------------------------------------------------
-# brave-free is search-only: web_extract returns a clear error
+# brave-free is search-only: web_extract falls back to an extract provider
 # ---------------------------------------------------------------------------
 
 
@@ -252,7 +261,7 @@ class TestBraveFreeSearchOnlyErrors:
         from agent.web_search_registry import _reset_for_tests
         _reset_for_tests()
 
-    def test_web_extract_returns_search_only_error(self, monkeypatch):
+    def test_web_extract_uses_extract_provider_fallback(self, monkeypatch):
         import asyncio
         from tools import web_tools
 
@@ -262,13 +271,21 @@ class TestBraveFreeSearchOnlyErrors:
         async def _allow_ssrf(_url: str) -> bool:
             return True
 
+        class _FakeExtractProvider:
+            name = "basic-http"
+
+            async def extract(self, urls, **_kwargs):
+                return [{"url": urls[0], "title": "Example", "content": "body"}]
+
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_ssrf)
         monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_active_extract_provider",
+            lambda: _FakeExtractProvider(),
+        )
 
         result_str = asyncio.get_event_loop().run_until_complete(
-            web_tools.web_extract_tool(["https://example.com"])
+            web_tools.web_extract_tool(["https://example.com"], use_llm_processing=False)
         )
         result = json.loads(result_str)
-        assert result["success"] is False
-        assert "search-only" in result["error"].lower()
-        assert "brave" in result["error"].lower()
+        assert result["results"][0]["content"] == "body"

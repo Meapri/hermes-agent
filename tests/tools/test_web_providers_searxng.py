@@ -19,6 +19,15 @@ import pytest
 from tests.tools.conftest import register_all_web_providers
 
 
+@pytest.fixture(autouse=True)
+def _disable_google_antigravity_auto_detect(monkeypatch):
+    """Keep backend auto-detect tests independent of local OAuth state."""
+    monkeypatch.setattr(
+        "tools.web_tools._google_antigravity_credentials_available",
+        lambda: False,
+    )
+
+
 # ---------------------------------------------------------------------------
 # SearXNGWebSearchProvider unit tests
 # ---------------------------------------------------------------------------
@@ -355,12 +364,21 @@ class TestSearXNGOnlyExtractCrawlErrors:
         async def _allow_ssrf(_url: str) -> bool:
             return True
 
+        class _FakeExtractProvider:
+            name = "basic-http"
+
+            async def extract(self, urls, **_kwargs):
+                return [{"url": urls[0], "title": "Example", "content": "body"}]
+
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_ssrf)
         monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_active_extract_provider",
+            lambda: _FakeExtractProvider(),
+        )
 
         result_str = asyncio.get_event_loop().run_until_complete(
-            web_tools.web_extract_tool(["https://example.com"])
+            web_tools.web_extract_tool(["https://example.com"], use_llm_processing=False)
         )
         result = json.loads(result_str)
-        assert result["success"] is False
-        assert "search-only" in result["error"].lower() or "SearXNG" in result["error"]
+        assert result["results"][0]["content"] == "body"
