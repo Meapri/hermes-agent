@@ -208,6 +208,39 @@ class TestGoogleAntigravityParsing:
         ]
         assert results[0]["title"] == "NVIDIA RTX Spark"
 
+    def test_parse_response_metadata_fallback(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_response_metadata_results
+
+        response = {
+            "candidates": [
+                {
+                    "groundingMetadata": {
+                        "groundingChunks": [
+                            {
+                                "web": {
+                                    "uri": "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+                                    "title": "NVIDIA RTX Spark",
+                                }
+                            },
+                            {
+                                "web": {
+                                    "uri": "https://blogs.nvidia.com/blog/rtx-spark/",
+                                    "title": "RTX Spark blog",
+                                }
+                            },
+                        ]
+                    }
+                }
+            ]
+        }
+
+        results = _parse_response_metadata_results(response, limit=5)
+        assert [item["url"] for item in results] == [
+            "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+            "https://blogs.nvidia.com/blog/rtx-spark/",
+        ]
+        assert results[0]["title"] == "NVIDIA RTX Spark"
+
 
 # ---------------------------------------------------------------------------
 # is_available() behavior

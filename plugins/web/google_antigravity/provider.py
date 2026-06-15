@@ -23,6 +23,32 @@ DEFAULT_TIMEOUT = 90
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}", re.MULTILINE)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{1,240})\]\((https?://[^)\s]+)\)")
 _URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+_TITLE_KEYS = {
+    "title",
+    "text",
+    "label",
+    "sourceTitle",
+    "source_title",
+    "webTitle",
+    "web_title",
+}
+_URL_KEYS = {
+    "url",
+    "uri",
+    "link",
+    "sourceUrl",
+    "source_url",
+    "webUri",
+    "web_uri",
+}
+_DESCRIPTION_KEYS = {
+    "description",
+    "snippet",
+    "summary",
+    "text",
+    "sourceDescription",
+    "source_description",
+}
 
 
 def _load_config() -> Dict[str, Any]:
@@ -114,6 +140,80 @@ def _parse_link_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
             break
 
     return cleaned
+
+
+def _iter_response_values(value: Any):
+    """Yield nested values from SDK objects, dicts, lists, and dataclasses."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        yield value
+        return
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _iter_response_values(child)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for child in value:
+            yield from _iter_response_values(child)
+        return
+
+    try:
+        data = vars(value)
+    except TypeError:
+        data = {}
+    if isinstance(data, dict) and data:
+        yield data
+        for child in data.values():
+            yield from _iter_response_values(child)
+
+
+def _first_string(mapping: Dict[str, Any], keys: set[str]) -> str:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _parse_response_metadata_results(response: Any, *, limit: int) -> List[Dict[str, Any]]:
+    """Recover search results from grounding/citation metadata on the response.
+
+    Gemini grounded responses do not always place source URLs in message text.
+    Depending on transport/model version, URLs can live in nested metadata such
+    as ``groundingMetadata.groundingChunks[].web.uri`` or citation/annotation
+    objects. This fallback scans structured response fields for URL-bearing
+    mappings and converts them to the web_search result contract.
+    """
+    cleaned: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    def add_result(url: str, title: str = "", description: str = "") -> None:
+        url = _clean_url(url)
+        if not url or url in seen_urls or not url.startswith(("http://", "https://")):
+            return
+        seen_urls.add(url)
+        cleaned.append(
+            {
+                "title": re.sub(r"\s+", " ", title).strip()[:240] or _fallback_title_for_url(url),
+                "url": url,
+                "description": re.sub(r"\s+", " ", description).strip()[:240],
+                "position": len(cleaned) + 1,
+            }
+        )
+
+    for item in _iter_response_values(response):
+        if len(cleaned) >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        url = _first_string(item, _URL_KEYS)
+        if not url:
+            continue
+        title = _first_string(item, _TITLE_KEYS)
+        description = _first_string(item, _DESCRIPTION_KEYS)
+        add_result(url, title, description)
+
+    return cleaned[:limit]
 
 
 def _decode_first_json_value(text: str) -> Any:
@@ -261,6 +361,8 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
             }
 
         results = _parse_results(_extract_text(response), limit=limit)
+        if not results:
+            results = _parse_response_metadata_results(response, limit=limit)
         if not results:
             return {
                 "success": False,
