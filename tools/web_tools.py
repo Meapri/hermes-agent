@@ -149,7 +149,17 @@ def _get_backend() -> str:
     keys manually without running setup.
     """
     configured = (_load_web_config().get("backend") or "").lower().strip()
-    if configured in {"parallel", "firecrawl", "tavily", "exa", "searxng", "brave-free", "ddgs", "xai"}:
+    if configured in {
+        "google-antigravity",
+        "parallel",
+        "firecrawl",
+        "tavily",
+        "exa",
+        "searxng",
+        "brave-free",
+        "ddgs",
+        "xai",
+    }:
         return configured
 
     # Fallback for manual / legacy config — pick the highest-priority
@@ -160,6 +170,7 @@ def _get_backend() -> str:
     # with "no subscription" and the tool returns an error to the agent
     # without falling back). Free-tier backends trail the paid ones.
     backend_candidates = (
+        ("google-antigravity", _google_antigravity_credentials_available()),
         ("tavily", _has_env("TAVILY_API_KEY")),
         ("exa", _has_env("EXA_API_KEY")),
         ("parallel", _has_env("PARALLEL_API_KEY")),
@@ -240,7 +251,19 @@ def _is_backend_available(backend: str) -> bool:
             return has_xai_credentials()
         except Exception:
             return False
+    if backend == "google-antigravity":
+        return _google_antigravity_credentials_available()
     return False
+
+
+def _google_antigravity_credentials_available() -> bool:
+    """Cheaply check whether the existing Antigravity OAuth session exists."""
+    try:
+        from agent import google_antigravity_oauth
+
+        return bool(google_antigravity_oauth.load_credentials())
+    except Exception:
+        return False
 
 
 def _ddgs_package_importable() -> bool:

@@ -1,0 +1,257 @@
+"""Google Antigravity grounded web search provider.
+
+Routes Hermes ``web_search`` tool calls through the existing Google
+Antigravity OAuth + Cloud Code PA transport with Gemini's native
+``google_search`` grounding enabled. The model is asked to return a compact
+JSON list matching the WebSearchProvider search contract.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any, Dict, List
+from urllib.parse import urlparse
+
+from agent.web_search_provider import WebSearchProvider
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_TIMEOUT = 90
+_JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}", re.MULTILINE)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{1,240})\]\((https?://[^)\s]+)\)")
+_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+
+
+def _load_config() -> Dict[str, Any]:
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config()
+        web = cfg.get("web") if isinstance(cfg, dict) else None
+        section = web.get("google_antigravity") if isinstance(web, dict) else None
+        if not isinstance(section, dict):
+            section = web.get("google-antigravity") if isinstance(web, dict) else None
+        return section if isinstance(section, dict) else {}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not load web.google_antigravity config: %s", exc)
+        return {}
+
+
+def _clamp_limit(limit: Any) -> int:
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        value = 5
+    return max(1, min(value, 20))
+
+
+def _extract_text(response: Any) -> str:
+    try:
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            return ""
+        message = getattr(choices[0], "message", None)
+        content = getattr(message, "content", "")
+        return content if isinstance(content, str) else str(content or "")
+    except Exception:
+        return ""
+
+
+def _clean_url(url: str) -> str:
+    return str(url or "").strip().strip("`'\".,;:)]}>")
+
+
+def _fallback_title_for_url(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+        host = parsed.netloc or parsed.path
+        return host.strip() or url
+    except Exception:
+        return url
+
+
+def _line_description(text: str, start: int) -> str:
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", start)
+    if line_end < 0:
+        line_end = len(text)
+    description = re.sub(r"\s+", " ", text[line_start:line_end]).strip()
+    return description[:240]
+
+
+def _parse_link_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
+    cleaned: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    def add_result(title: str, url: str, description: str) -> None:
+        url = _clean_url(url)
+        title = re.sub(r"\s+", " ", str(title or "")).strip() or _fallback_title_for_url(url)
+        description = re.sub(r"\s+", " ", str(description or "")).strip()[:240]
+        if not url or url in seen_urls or not url.startswith(("http://", "https://")):
+            return
+        seen_urls.add(url)
+        cleaned.append(
+            {
+                "title": title[:240],
+                "url": url,
+                "description": description,
+                "position": len(cleaned) + 1,
+            }
+        )
+
+    for match in _MARKDOWN_LINK_RE.finditer(text or ""):
+        add_result(match.group(1), match.group(2), _line_description(text, match.start()))
+        if len(cleaned) >= limit:
+            return cleaned
+
+    for match in _URL_RE.finditer(text or ""):
+        url = _clean_url(match.group(0))
+        add_result(_fallback_title_for_url(url), url, _line_description(text, match.start()))
+        if len(cleaned) >= limit:
+            break
+
+    return cleaned
+
+
+def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
+    raw = (text or "").strip()
+    match = _JSON_BLOCK_RE.search(raw)
+    if match:
+        raw = match.group(0)
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("Google Antigravity search returned non-JSON text: %s", text[:500])
+        return _parse_link_results(text, limit=limit)
+
+    results = payload.get("results") if isinstance(payload, dict) else payload
+    if not isinstance(results, list):
+        return []
+
+    cleaned: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or item.get("link") or "").strip()
+        title = str(item.get("title") or "").strip()
+        description = str(
+            item.get("description") or item.get("snippet") or item.get("summary") or ""
+        ).strip()
+        if not url or not title:
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        cleaned.append(
+            {
+                "title": title,
+                "url": url,
+                "description": description,
+                "position": len(cleaned) + 1,
+            }
+        )
+        if len(cleaned) >= limit:
+            break
+    if cleaned:
+        return cleaned
+    return _parse_link_results(text, limit=limit)
+
+
+def _build_prompt(query: str, limit: int) -> str:
+    return (
+        "Use Google Search grounding to find current, relevant web results for "
+        "the query below. Return JSON only, with no markdown or prose.\n\n"
+        "Schema:\n"
+        '{"results":[{"title":"string","url":"https://...","description":"string"}]}\n\n'
+        f"Return up to {limit} distinct results. Prefer official or primary sources "
+        "when the query names a product, company, public figure, event, or current fact. "
+        "Do not invent URLs. Keep each description under 240 characters.\n\n"
+        f"Query: {query}"
+    )
+
+
+class GoogleAntigravityWebSearchProvider(WebSearchProvider):
+    """Search-only provider backed by Gemini Google Search grounding."""
+
+    @property
+    def name(self) -> str:
+        return "google-antigravity"
+
+    @property
+    def display_name(self) -> str:
+        return "Google Antigravity Grounding"
+
+    def is_available(self) -> bool:
+        try:
+            from agent import google_antigravity_oauth
+
+            return bool(google_antigravity_oauth.load_credentials())
+        except Exception:
+            return False
+
+    def supports_search(self) -> bool:
+        return True
+
+    def supports_extract(self) -> bool:
+        return False
+
+    def search(self, query: str, limit: int = 5) -> Dict[str, Any]:
+        query = (query or "").strip()
+        if not query:
+            return {"success": False, "error": "Search query is required"}
+
+        limit = _clamp_limit(limit)
+        cfg = _load_config()
+        model = cfg.get("model") if isinstance(cfg.get("model"), str) else DEFAULT_MODEL
+        model = model.strip() or DEFAULT_MODEL
+        try:
+            timeout = float(cfg.get("timeout", DEFAULT_TIMEOUT))
+        except (TypeError, ValueError):
+            timeout = DEFAULT_TIMEOUT
+
+        try:
+            from agent.google_antigravity_adapter import GoogleAntigravityClient
+
+            client = GoogleAntigravityClient(model=model)
+            response = client._create_chat_completion(
+                model=model,
+                messages=[{"role": "user", "content": _build_prompt(query, limit)}],
+                stream=False,
+                max_tokens=4096,
+                timeout=timeout,
+                tools=[{"google_search": {}}],
+                extra_body={"thinking_config": {"includeThoughts": False}},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Google Antigravity grounded search failed: %s", exc)
+            return {
+                "success": False,
+                "error": (
+                    "Google Antigravity grounded search failed. "
+                    "Run `hermes auth add google-antigravity` if credentials are missing. "
+                    f"Details: {exc}"
+                ),
+            }
+
+        results = _parse_results(_extract_text(response), limit=limit)
+        if not results:
+            return {
+                "success": False,
+                "error": "Google Antigravity grounded search returned no parseable results",
+            }
+
+        logger.info("Google Antigravity grounded search '%s': %d results", query, len(results))
+        return {"success": True, "data": {"web": results}}
+
+    def get_setup_schema(self) -> Dict[str, Any]:
+        return {
+            "name": "Google Antigravity Grounding",
+            "badge": "oauth / Google",
+            "tag": "Uses Gemini Google Search grounding through the existing Antigravity OAuth session.",
+            "env_vars": [],
+            "post_setup_hint": "Sign in with `hermes auth add google-antigravity` if unavailable.",
+        }

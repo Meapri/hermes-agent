@@ -2,8 +2,8 @@
 
 Covers:
 
-- All eight bundled plugins (brave-free, ddgs, searxng, exa, parallel,
-  tavily, firecrawl, xai) instantiate and self-report the expected
+- All bundled web plugins (brave-free, ddgs, searxng, exa, parallel,
+  tavily, firecrawl, google-antigravity, xai) instantiate and self-report the expected
   capabilities + ABC-derived defaults.
 - Each plugin's ``is_available()`` correctly reflects env-var presence.
 - The web_search_registry resolves an active provider in the documented
@@ -68,9 +68,9 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestBundledPluginsRegister:
-    """All eight bundled web plugins discover and register correctly."""
+    """All bundled web plugins discover and register correctly."""
 
-    def test_all_seven_plugins_present_in_registry(self) -> None:
+    def test_all_bundled_plugins_present_in_registry(self) -> None:
         _ensure_plugins_loaded()
         from agent.web_search_registry import list_providers
 
@@ -80,6 +80,7 @@ class TestBundledPluginsRegister:
             "ddgs",
             "exa",
             "firecrawl",
+            "google-antigravity",
             "parallel",
             "searxng",
             "tavily",
@@ -96,6 +97,8 @@ class TestBundledPluginsRegister:
             ("parallel", True, True),
             ("tavily", True, True),
             ("firecrawl", True, True),
+            # google-antigravity: search-only via Gemini Google Search grounding.
+            ("google-antigravity", True, False),
             # xai: search-only via Grok's agentic web_search tool.
             ("xai", True, False),
         ],
@@ -116,7 +119,7 @@ class TestBundledPluginsRegister:
 
     @pytest.mark.parametrize(
         "plugin_name",
-        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "xai"],
+        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
     )
     def test_each_plugin_has_name_and_display_name(self, plugin_name: str) -> None:
         _ensure_plugins_loaded()
@@ -129,7 +132,7 @@ class TestBundledPluginsRegister:
 
     @pytest.mark.parametrize(
         "plugin_name",
-        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "xai"],
+        ["brave-free", "ddgs", "searxng", "exa", "parallel", "tavily", "firecrawl", "google-antigravity", "xai"],
     )
     def test_each_plugin_has_setup_schema(self, plugin_name: str) -> None:
         """``get_setup_schema()`` returns a dict the picker can consume."""
@@ -142,6 +145,46 @@ class TestBundledPluginsRegister:
         assert isinstance(schema, dict)
         assert "name" in schema
         assert "env_vars" in schema
+
+
+class TestGoogleAntigravityParsing:
+    """Google grounding responses remain useful even when not strict JSON."""
+
+    def test_parse_json_results(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_results
+
+        text = (
+            '```json\n{"results":[{"title":"NVIDIA RTX Spark",'
+            '"url":"https://www.nvidia.com/en-us/products/workstations/rtx-spark/",'
+            '"description":"Official product page."}]}\n```'
+        )
+
+        results = _parse_results(text, limit=5)
+        assert results == [
+            {
+                "title": "NVIDIA RTX Spark",
+                "url": "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+                "description": "Official product page.",
+                "position": 1,
+            }
+        ]
+
+    def test_parse_link_fallback_when_model_returns_prose(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_results
+
+        text = (
+            "I found these sources:\n"
+            "1. [NVIDIA RTX Spark](https://www.nvidia.com/en-us/products/workstations/rtx-spark/) "
+            "official product page.\n"
+            "2. MediaTek overview: https://www.mediatek.com/products/ai/rtx-spark"
+        )
+
+        results = _parse_results(text, limit=5)
+        assert [item["url"] for item in results] == [
+            "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+            "https://www.mediatek.com/products/ai/rtx-spark",
+        ]
+        assert results[0]["title"] == "NVIDIA RTX Spark"
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,7 @@
+name: web-google-antigravity
+version: 1.0.0
+description: "Google Antigravity grounded web search via Gemini Google Search grounding. Requires Google Antigravity OAuth (`hermes auth add google-antigravity`)."
+author: Meapri + Hermes Agent
+kind: backend
+provides_web_providers:
+  - google-antigravity

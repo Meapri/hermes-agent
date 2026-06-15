@@ -189,6 +189,20 @@ class TestPerCapabilityBackendSelection:
         # Should fall back to firecrawl since exa isn't configured
         assert web_tools._get_search_backend() == "firecrawl"
 
+    def test_google_antigravity_search_backend_is_recognized(self, monkeypatch):
+        from tools import web_tools
+
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {
+            "backend": "firecrawl",
+            "search_backend": "google-antigravity",
+        })
+        monkeypatch.setattr(
+            web_tools,
+            "_google_antigravity_credentials_available",
+            lambda: True,
+        )
+        assert web_tools._get_search_backend() == "google-antigravity"
+
     def test_fully_backward_compatible_with_web_backend_only(self, monkeypatch):
         from tools import web_tools
 
@@ -301,6 +315,7 @@ class TestUnconfiguredErrorEnvelopeParity:
         # Reset firecrawl client cache so the unconfigured state is re-evaluated
         monkeypatch.setattr(web_tools, "_firecrawl_client", None, raising=False)
         monkeypatch.setattr(web_tools, "_firecrawl_client_config", None, raising=False)
+        monkeypatch.setattr(web_tools, "_google_antigravity_credentials_available", lambda: False)
         monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: False)
         monkeypatch.setattr(web_tools, "_load_web_config", lambda: {})
 
@@ -492,4 +507,3 @@ class TestDispatchersTriggerPluginDiscovery:
             assert web_search_registry.get_provider("brave-free") is not None
         finally:
             restore()
-
