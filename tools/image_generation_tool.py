@@ -169,6 +169,28 @@ FAL_MODELS: Dict[str, Dict[str, Any]] = {
         },
         "upscale": False,
     },
+    "fal-ai/nano-banana-pro": {
+        "display": "Nano Banana Pro",
+        "speed": "~8s",
+        "strengths": "Gemini image generation, prompt adherence, text rendering",
+        "price": "$0.04/image",
+        "size_style": "aspect_ratio",
+        "sizes": {
+            "landscape": "16:9",
+            "square": "1:1",
+            "portrait": "9:16",
+        },
+        "defaults": {
+            "num_images": 1,
+            "output_format": "png",
+            "safety_tolerance": "5",
+        },
+        "supports": {
+            "prompt", "aspect_ratio", "num_images", "output_format",
+            "safety_tolerance", "seed", "sync_mode",
+        },
+        "upscale": False,
+    },
     "google-antigravity/gemini-3.1-flash-image": {
         "display": "Gemini 3.1 Flash Image",
         "speed": "~8s",
@@ -1013,7 +1035,10 @@ from tools.registry import registry, tool_error
 IMAGE_GENERATE_SCHEMA = {
     "name": "image_generate",
     "description": (
-        "Generate high-quality images from text prompts. The underlying "
+        "Generate high-quality images from text prompts. Use this tool when "
+        "the user asks to create, draw, render, design, or generate an image "
+        "or other visual; do not answer that you are only a text model when "
+        "this tool is available. The underlying "
         "backend (FAL, OpenAI, etc.) and model are user-configured and not "
         "selectable by the agent. Returns either a URL or an absolute file "
         "path in the `image` field; display it with markdown "

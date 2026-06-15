@@ -373,6 +373,12 @@ class TestRegistryIntegration:
         enum = image_tool.IMAGE_GENERATE_SCHEMA["parameters"]["properties"]["aspect_ratio"]["enum"]
         assert set(enum) == {"landscape", "square", "portrait"}
 
+    def test_schema_steers_models_to_use_image_tool(self, image_tool):
+        desc = image_tool.IMAGE_GENERATE_SCHEMA["description"]
+
+        assert "Use this tool" in desc
+        assert "only a text model" in desc
+
 
 # ---------------------------------------------------------------------------
 # Managed gateway 4xx translation

@@ -303,6 +303,20 @@ TASK_COMPLETION_GUIDANCE = (
     "is always better than inventing a result."
 )
 
+IMAGE_GENERATION_GUIDANCE = (
+    "# Image generation\n"
+    "When the user asks you to create, draw, render, design, or generate an "
+    "image, illustration, sticker, avatar, logo, wallpaper, or other visual, "
+    "use the `image_generate` tool when it is available. Do not say you are "
+    "only a text model or that you cannot generate images in that case. "
+    "Write a clear image prompt from the user's request, preserve important "
+    "style and content constraints, choose an appropriate aspect ratio when "
+    "the user implies one, and let the image backend handle generation. "
+    "If the backend fails or refuses, report that specific result briefly and "
+    "offer a safer or more concrete prompt instead of claiming a general "
+    "lack of image capability."
+)
+
 # OpenAI GPT/Codex-specific execution guidance.  Addresses known failure modes
 # where GPT models abandon work on partial results, skip prerequisite lookups,
 # hallucinate instead of using tools, and declare "done" without verification.

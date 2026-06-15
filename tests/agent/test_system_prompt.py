@@ -96,3 +96,17 @@ class TestCodingContextBlock:
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
         agent = _make_agent(valid_tool_names=[], platform="cli")
         assert "coding agent" not in _stable_prompt(agent)
+
+
+class TestImageGenerationGuidance:
+    def test_injected_when_image_generate_tool_available(self):
+        stable = _stable_prompt(_make_agent(valid_tool_names=["image_generate"]))
+
+        assert "# Image generation" in stable
+        assert "use the `image_generate` tool" in stable
+        assert "only a text model" in stable
+
+    def test_absent_without_image_generate_tool(self):
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"]))
+
+        assert "# Image generation" not in stable
