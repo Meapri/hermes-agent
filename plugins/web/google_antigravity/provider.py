@@ -378,7 +378,17 @@ def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     return _parse_jsonish_results(text, limit=limit) or _parse_link_results(text, limit=limit)
 
 
-def _build_prompt(query: str, limit: int, *, compact: bool = False) -> str:
+def _build_prompt(query: str, limit: int, *, compact: bool = False, links: bool = False) -> str:
+    if links:
+        return (
+            "Use Google Search grounding to find current, relevant web results for "
+            "the query below. Return markdown links only, with no prose before or after.\n\n"
+            f"Return up to {min(limit, 5)} distinct results. Prefer official or primary "
+            "sources when possible. Do not invent URLs.\n\n"
+            "Format:\n"
+            "1. [source title](https://source.example/path)\n\n"
+            f"Query: {query}"
+        )
     if compact:
         return (
             "Use Google Search grounding to find current, relevant web results for "
@@ -404,10 +414,79 @@ def _build_prompt(query: str, limit: int, *, compact: bool = False) -> str:
 
 def _simplify_query(query: str) -> str:
     """Remove boolean/search-operator noise for a retry query."""
-    simplified = re.sub(r"\b(OR|AND|vs\\.?|versus)\b", " ", query, flags=re.IGNORECASE)
+    simplified = re.sub(r"\b(OR|AND|vs\.?|versus)\b", " ", query, flags=re.IGNORECASE)
     simplified = simplified.replace('"', " ")
     simplified = re.sub(r"\s+", " ", simplified).strip()
     return simplified or query
+
+
+def _core_query(query: str) -> str:
+    """Build a short keyword query for unstable grounded-search retries."""
+    text = _simplify_query(query)
+    text = re.sub(r"[^\w\s가-힣.-]", " ", text, flags=re.UNICODE)
+    stopwords = {
+        "the",
+        "and",
+        "or",
+        "with",
+        "about",
+        "details",
+        "information",
+        "specifications",
+        "specification",
+        "release",
+        "date",
+        "price",
+        "latest",
+        "current",
+        "정보",
+        "알려줘",
+        "최신",
+        "검색",
+        "확인",
+        "가격",
+        "출시",
+        "스펙",
+    }
+    tokens: List[str] = []
+    for token in re.split(r"\s+", text):
+        cleaned = token.strip()
+        if not cleaned or cleaned.lower() in stopwords:
+            continue
+        if cleaned.lower() not in {t.lower() for t in tokens}:
+            tokens.append(cleaned)
+        if len(tokens) >= 8:
+            break
+    return " ".join(tokens) or text or query
+
+
+def _search_attempts(query: str, limit: int) -> List[tuple[str, int, bool, bool]]:
+    """Return diverse grounded-search attempts before declaring no results."""
+    attempts: List[tuple[str, int, bool, bool]] = []
+    seen: set[tuple[str, bool, bool]] = set()
+
+    def add(attempt_query: str, attempt_limit: int, *, compact: bool, links: bool = False) -> None:
+        normalized = re.sub(r"\s+", " ", attempt_query or "").strip()
+        if not normalized:
+            return
+        key = (normalized.lower(), compact, links)
+        if key in seen:
+            return
+        seen.add(key)
+        attempts.append((normalized, max(1, min(attempt_limit, limit)), compact, links))
+
+    simplified = _simplify_query(query)
+    core = _core_query(query)
+
+    add(query, min(limit, 3), compact=True)
+    add(simplified, min(limit, 3), compact=True)
+    add(core, min(limit, 3), compact=True)
+    add(query, min(limit, 5), compact=False, links=True)
+    add(simplified, min(limit, 5), compact=False, links=True)
+    add(core, min(limit, 5), compact=False, links=True)
+    add(simplified, limit, compact=False)
+    add(query, limit, compact=False)
+    return attempts
 
 
 class GoogleAntigravityWebSearchProvider(WebSearchProvider):
@@ -463,10 +542,26 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                 ),
             }
 
-        def _attempt(attempt_query: str, attempt_limit: int, *, compact: bool = False) -> List[Dict[str, Any]]:
+        def _attempt(
+            attempt_query: str,
+            attempt_limit: int,
+            *,
+            compact: bool = False,
+            links: bool = False,
+        ) -> List[Dict[str, Any]]:
             response = client._create_chat_completion(
                 model=model,
-                messages=[{"role": "user", "content": _build_prompt(attempt_query, attempt_limit, compact=compact)}],
+                messages=[
+                    {
+                        "role": "user",
+                        "content": _build_prompt(
+                            attempt_query,
+                            attempt_limit,
+                            compact=compact,
+                            links=links,
+                        ),
+                    }
+                ],
                 stream=False,
                 max_tokens=8192,
                 timeout=timeout,
@@ -478,18 +573,10 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                 parsed = _parse_response_metadata_results(response, limit=attempt_limit)
             return parsed
 
-        attempts = [
-            (query, limit, False),
-            (query, min(limit, 3), True),
-        ]
-        simplified_query = _simplify_query(query)
-        if simplified_query != query:
-            attempts.append((simplified_query, min(limit, 3), True))
-
         last_exc: Exception | None = None
-        for attempt_query, attempt_limit, compact in attempts:
+        for attempt_query, attempt_limit, compact, links in _search_attempts(query, limit):
             try:
-                results = _attempt(attempt_query, attempt_limit, compact=compact)
+                results = _attempt(attempt_query, attempt_limit, compact=compact, links=links)
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 logger.warning("Google Antigravity grounded search attempt failed: %s", exc)
@@ -500,7 +587,7 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                     "Google Antigravity grounded search '%s': %d results%s",
                     query,
                     len(results),
-                    " (fallback)" if (attempt_query != query or compact) else "",
+                    " (fallback)" if (attempt_query != query or compact or links) else "",
                 )
                 return {"success": True, "data": {"web": results}}
 
@@ -513,9 +600,14 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                     f"Details: {last_exc}"
                 ),
             }
+        logger.warning(
+            "Google Antigravity grounded search returned no parseable results after retries: %s",
+            query,
+        )
         return {
-            "success": False,
-            "error": "Google Antigravity grounded search returned no parseable results",
+            "success": True,
+            "data": {"web": []},
+            "warning": "Google Antigravity grounded search returned no parseable results after retries",
         }
 
     def get_setup_schema(self) -> Dict[str, Any]:

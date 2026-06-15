@@ -308,6 +308,51 @@ class TestGoogleAntigravityParsing:
             }
         ]
 
+    def test_google_grounding_retry_queries_remove_boolean_noise(self) -> None:
+        from plugins.web.google_antigravity.provider import _search_attempts
+
+        attempts = _search_attempts(
+            '"Nvidia RTX Spark" OR "RTX Spark" MediaTek specifications',
+            5,
+        )
+        queries = [query for query, _limit, _compact, _links in attempts]
+
+        assert queries[0] == '"Nvidia RTX Spark" OR "RTX Spark" MediaTek specifications'
+        assert "Nvidia RTX Spark RTX Spark MediaTek specifications" in queries
+        assert any(query == "Nvidia RTX Spark MediaTek" for query in queries)
+        assert any(links for _query, _limit, _compact, links in attempts)
+
+    def test_google_grounding_provider_fail_soft_when_all_attempts_unparseable(
+        self,
+        monkeypatch,
+        tmp_path,
+    ) -> None:
+        from plugins.web.google_antigravity import provider as google_provider
+
+        class _Client:
+            def __init__(self, model):
+                self.model = model
+
+            def _create_chat_completion(self, **_kwargs):
+                message = type("Message", (), {"content": ""})()
+                choice = type("Choice", (), {"message": message})()
+                return type("Response", (), {"choices": [choice]})()
+
+        monkeypatch.setattr(google_provider, "_load_config", lambda: {})
+        monkeypatch.setattr(
+            "agent.google_antigravity_adapter.GoogleAntigravityClient",
+            _Client,
+        )
+
+        result = google_provider.GoogleAntigravityWebSearchProvider().search(
+            '"Nvidia RTX Spark" OR "RTX Spark" MediaTek specifications',
+            5,
+        )
+
+        assert result["success"] is True
+        assert result["data"] == {"web": []}
+        assert "warning" in result
+
 
 # ---------------------------------------------------------------------------
 # is_available() behavior
