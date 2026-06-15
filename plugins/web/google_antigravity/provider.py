@@ -116,6 +116,26 @@ def _parse_link_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     return cleaned
 
 
+def _decode_first_json_value(text: str) -> Any:
+    """Decode the first JSON object/array embedded in model text.
+
+    Grounded model responses sometimes include valid JSON followed by citations
+    or explanatory text. ``json.loads`` rejects that with "extra data"; this
+    keeps the structured payload and ignores trailing non-JSON content.
+    """
+    decoder = json.JSONDecoder()
+    raw = text or ""
+    for index, char in enumerate(raw):
+        if char not in "{[":
+            continue
+        try:
+            value, _end = decoder.raw_decode(raw[index:])
+            return value
+        except json.JSONDecodeError:
+            continue
+    raise json.JSONDecodeError("No JSON object or array found", raw, 0)
+
+
 def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     raw = (text or "").strip()
     match = _JSON_BLOCK_RE.search(raw)
@@ -124,8 +144,11 @@ def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        logger.warning("Google Antigravity search returned non-JSON text: %s", text[:500])
-        return _parse_link_results(text, limit=limit)
+        try:
+            payload = _decode_first_json_value(text)
+        except json.JSONDecodeError:
+            logger.warning("Google Antigravity search returned non-JSON text: %s", text[:500])
+            return _parse_link_results(text, limit=limit)
 
     results = payload.get("results") if isinstance(payload, dict) else payload
     if not isinstance(results, list):

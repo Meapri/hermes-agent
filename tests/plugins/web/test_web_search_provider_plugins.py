@@ -169,6 +169,26 @@ class TestGoogleAntigravityParsing:
             }
         ]
 
+    def test_parse_json_results_with_trailing_grounding_text(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_results
+
+        text = (
+            '{"results":[{"title":"Tailscale releases",'
+            '"url":"https://github.com/tailscale/tailscale/releases",'
+            '"description":"Official release list."}]}'
+            "\n\nGrounding sources: [1] https://github.com/tailscale/tailscale/releases"
+        )
+
+        results = _parse_results(text, limit=5)
+        assert results == [
+            {
+                "title": "Tailscale releases",
+                "url": "https://github.com/tailscale/tailscale/releases",
+                "description": "Official release list.",
+                "position": 1,
+            }
+        ]
+
     def test_parse_link_fallback_when_model_returns_prose(self) -> None:
         from plugins.web.google_antigravity.provider import _parse_results
 
