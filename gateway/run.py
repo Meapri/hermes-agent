@@ -8931,6 +8931,15 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                     agent_result, response, history_len=len(history),
                 )
                 response = _sanitize_gateway_final_response(source.platform, response)
+                try:
+                    from gateway.citations import append_source_footnotes
+
+                    response = append_source_footnotes(
+                        response,
+                        agent_result.get("messages", []),
+                    )
+                except Exception as _citation_err:
+                    logger.debug("citation footnote enrichment failed: %s", _citation_err)
 
             # Ordering contract: the agent thread already updated the contextvar
             # in conversation_compression.py; propagate to SessionEntry + _save().
