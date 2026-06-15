@@ -215,14 +215,88 @@ def _get_extract_backend() -> str:
 def _get_capability_backend(capability: str) -> str:
     """Shared helper for per-capability backend selection.
 
-    Reads ``web.{capability}_backend`` from config; if set and available,
-    uses it. Otherwise falls through to the shared ``_get_backend()``.
+    Reads ``web.{capability}_backend`` from config; if set, available, and
+    compatible with that capability, uses it. Otherwise falls through to a
+    compatible shared ``web.backend`` and finally capability-specific
+    auto-detection. This intentionally prevents a search-only backend such as
+    Google Antigravity Grounding from becoming the extract backend.
     """
     cfg = _load_web_config()
     specific = (cfg.get(f"{capability}_backend") or "").lower().strip()
-    if specific and _is_backend_available(specific):
+    if (
+        specific
+        and _backend_supports_capability(specific, capability)
+        and _is_backend_available(specific)
+    ):
         return specific
-    return _get_backend()
+
+    shared = (cfg.get("backend") or "").lower().strip()
+    if (
+        shared
+        and _backend_supports_capability(shared, capability)
+        and _is_backend_available(shared)
+    ):
+        return shared
+
+    return _auto_detect_capability_backend(capability)
+
+
+def _backend_supports_capability(backend: str, capability: str) -> bool:
+    """Return whether a backend supports ``search`` or ``extract``."""
+    search_backends = {
+        "google-antigravity",
+        "parallel",
+        "firecrawl",
+        "tavily",
+        "exa",
+        "searxng",
+        "brave-free",
+        "ddgs",
+        "xai",
+    }
+    extract_backends = {
+        "parallel",
+        "firecrawl",
+        "tavily",
+        "exa",
+        "basic-http",
+    }
+    if capability == "search":
+        return backend in search_backends
+    if capability == "extract":
+        return backend in extract_backends
+    return False
+
+
+def _auto_detect_capability_backend(capability: str) -> str:
+    """Auto-detect a backend that can satisfy one specific capability."""
+    if capability == "extract":
+        candidates = (
+            ("tavily", _has_env("TAVILY_API_KEY")),
+            ("exa", _has_env("EXA_API_KEY")),
+            ("parallel", _has_env("PARALLEL_API_KEY")),
+            ("firecrawl", _has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")),
+            ("firecrawl", _is_tool_gateway_ready()),
+            ("basic-http", True),
+        )
+    else:
+        candidates = (
+            ("google-antigravity", _google_antigravity_credentials_available()),
+            ("tavily", _has_env("TAVILY_API_KEY")),
+            ("exa", _has_env("EXA_API_KEY")),
+            ("parallel", _has_env("PARALLEL_API_KEY")),
+            ("firecrawl", _has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")),
+            ("firecrawl", _is_tool_gateway_ready()),
+            ("searxng", _has_env("SEARXNG_URL")),
+            ("brave-free", _has_env("BRAVE_SEARCH_API_KEY")),
+            ("ddgs", _ddgs_package_importable()),
+            ("xai", _is_backend_available("xai")),
+        )
+
+    for backend, available in candidates:
+        if available:
+            return backend
+    return "firecrawl" if capability == "search" else "basic-http"
 
 
 def _is_backend_available(backend: str) -> bool:
@@ -253,6 +327,8 @@ def _is_backend_available(backend: str) -> bool:
             return False
     if backend == "google-antigravity":
         return _google_antigravity_credentials_available()
+    if backend == "basic-http":
+        return True
     return False
 
 
@@ -1009,9 +1085,13 @@ async def web_extract_tool(
             _ensure_web_plugins_loaded()
             from agent.web_search_registry import (
                 get_active_extract_provider,
+                get_provider as _wsp_get_provider,
             )
 
-            provider = get_active_extract_provider()
+            backend = _get_extract_backend()
+            provider = _wsp_get_provider(backend) if backend else None
+            if provider is None or not provider.supports_extract():
+                provider = get_active_extract_provider()
             if provider is None:
                 return json.dumps(
                     {
@@ -1180,15 +1260,33 @@ async def web_extract_tool(
         return tool_error(error_msg)
 
 
-# Convenience function to check Firecrawl credentials
+# Convenience function to check web credentials
+def check_web_search_api_key() -> bool:
+    """Check whether the configured web search backend is available."""
+    backend = _get_search_backend()
+    return bool(_backend_supports_capability(backend, "search") and _is_backend_available(backend))
+
+
+def check_web_extract_api_key() -> bool:
+    """Check whether the configured web extract backend is available."""
+    backend = _get_extract_backend()
+    return bool(_backend_supports_capability(backend, "extract") and _is_backend_available(backend))
+
+
 def check_web_api_key() -> bool:
-    """Check whether the configured web backend is available."""
+    """Check whether any configured web capability is available.
+
+    Kept as the legacy aggregate check for callers that ask whether the web
+    toolset is usable at all. Individual tool registrations below use the
+    capability-specific checks so search-only providers do not gate
+    ``web_extract`` and extract-only fallbacks do not imply ``web_search``.
+    """
     configured = _load_web_config().get("backend", "").lower().strip()
-    if configured in {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai"}:
+    if configured in {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai", "google-antigravity"}:
         return _is_backend_available(configured)
     return any(
         _is_backend_available(backend)
-        for backend in ("exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai")
+        for backend in ("exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai", "google-antigravity")
     )
 
 
@@ -1357,7 +1455,7 @@ registry.register(
     toolset="web",
     schema=WEB_SEARCH_SCHEMA,
     handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5)),
-    check_fn=check_web_api_key,
+    check_fn=check_web_search_api_key,
     requires_env=_web_requires_env(),
     emoji="🔍",
     max_result_size_chars=100_000,
@@ -1368,7 +1466,7 @@ registry.register(
     schema=WEB_EXTRACT_SCHEMA,
     handler=lambda args, **kw: web_extract_tool(
         args.get("urls", [])[:5] if isinstance(args.get("urls"), list) else [], "markdown"),
-    check_fn=check_web_api_key,
+    check_fn=check_web_extract_api_key,
     requires_env=_web_requires_env(),
     is_async=True,
     emoji="📄",

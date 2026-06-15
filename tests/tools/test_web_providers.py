@@ -203,6 +203,46 @@ class TestPerCapabilityBackendSelection:
         )
         assert web_tools._get_search_backend() == "google-antigravity"
 
+    def test_google_antigravity_search_backend_does_not_drive_extract(self, monkeypatch):
+        from tools import web_tools
+
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {
+            "backend": "",
+            "search_backend": "google-antigravity",
+            "extract_backend": "",
+        })
+        monkeypatch.setattr(
+            web_tools,
+            "_google_antigravity_credentials_available",
+            lambda: True,
+        )
+        for key in ("TAVILY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY", "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
+
+        assert web_tools._get_search_backend() == "google-antigravity"
+        assert web_tools._get_extract_backend() == "basic-http"
+
+    def test_web_extract_check_uses_builtin_basic_http_when_only_grounding_search_is_set(self, monkeypatch):
+        from tools import web_tools
+
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {
+            "backend": "",
+            "search_backend": "google-antigravity",
+            "extract_backend": "",
+        })
+        monkeypatch.setattr(
+            web_tools,
+            "_google_antigravity_credentials_available",
+            lambda: True,
+        )
+        for key in ("TAVILY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY", "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
+
+        assert web_tools.check_web_search_api_key() is True
+        assert web_tools.check_web_extract_api_key() is True
+
     def test_fully_backward_compatible_with_web_backend_only(self, monkeypatch):
         from tools import web_tools
 

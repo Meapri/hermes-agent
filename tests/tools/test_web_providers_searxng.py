@@ -367,6 +367,9 @@ class TestSearXNGOnlyExtractCrawlErrors:
         class _FakeExtractProvider:
             name = "basic-http"
 
+            def supports_extract(self):
+                return True
+
             async def extract(self, urls, **_kwargs):
                 return [{"url": urls[0], "title": "Example", "content": "body"}]
 
@@ -375,6 +378,10 @@ class TestSearXNGOnlyExtractCrawlErrors:
         monkeypatch.setattr(
             "agent.web_search_registry.get_active_extract_provider",
             lambda: _FakeExtractProvider(),
+        )
+        monkeypatch.setattr(
+            "agent.web_search_registry.get_provider",
+            lambda name: _FakeExtractProvider() if name == "basic-http" else None,
         )
 
         result_str = asyncio.get_event_loop().run_until_complete(
