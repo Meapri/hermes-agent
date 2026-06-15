@@ -5013,6 +5013,14 @@ _OAUTH_PROVIDER_CATALOG: tuple[Dict[str, Any], ...] = (
         "status_fn": None,  # dispatched via auth.get_codex_auth_status
     },
     {
+        "id": "google-antigravity",
+        "name": "Google Antigravity",
+        "flow": "external",
+        "cli_command": "hermes auth add google-antigravity",
+        "docs_url": "https://antigravity.google",
+        "status_fn": None,  # dispatched via auth.get_antigravity_oauth_auth_status
+    },
+    {
         "id": "qwen-oauth",
         "name": "Qwen (via Qwen CLI)",
         "flow": "external",
@@ -5095,6 +5103,16 @@ def _resolve_provider_status(provider_id: str, status_fn) -> Dict[str, Any]:
                 "expires_at": None,
                 "has_refresh_token": False,
                 "last_refresh": raw.get("last_refresh"),
+            }
+        if provider_id == "google-antigravity":
+            raw = hauth.get_antigravity_oauth_auth_status()
+            return {
+                "logged_in": bool(raw.get("logged_in")),
+                "source": raw.get("source") or "antigravity-oauth",
+                "source_label": raw.get("email") or raw.get("auth_file") or "Google Antigravity",
+                "token_preview": _truncate_token(raw.get("api_key")),
+                "expires_at": raw.get("expires_at_ms"),
+                "has_refresh_token": True,
             }
         if provider_id == "qwen-oauth":
             raw = hauth.get_qwen_auth_status()

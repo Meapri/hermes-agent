@@ -80,6 +80,14 @@ describe('onboarding Picker', () => {
     expect(screen.queryByText('Recommended')).toBeNull()
   })
 
+  it('labels Google Antigravity as a first-class OAuth option', () => {
+    setProviders([provider('google-antigravity', 'Google Antigravity (OAuth)'), provider('openai-codex')])
+    render(<Picker ctx={ctx} />)
+
+    expect(screen.getByText('Google Antigravity')).toBeTruthy()
+    expect(screen.getByText('OpenAI OAuth (ChatGPT)')).toBeTruthy()
+  })
+
   it('offers "choose later" on first run and persists the skip', () => {
     setProviders([provider('nous', 'Nous Portal')])
     render(<Picker ctx={ctx} />)

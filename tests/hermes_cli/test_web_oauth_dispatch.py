@@ -337,11 +337,25 @@ def test_xai_oauth_listed_as_loopback_flow():
     assert "grok" in providers["xai-oauth"]["name"].lower()
 
 
+def test_google_antigravity_listed_as_external_oauth_flow():
+    """Google Antigravity must appear in the desktop provider picker."""
+    resp = client.get("/api/providers/oauth", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    providers = {p["id"]: p for p in resp.json()["providers"]}
+    assert "google-antigravity" in providers
+    assert providers["google-antigravity"]["flow"] == "external"
+    assert providers["google-antigravity"]["cli_command"] == "hermes auth add google-antigravity"
+
+
 def test_oauth_catalog_marks_external_providers_not_disconnectable():
     """External CLI credentials are visible in Accounts but cannot be removed by Hermes."""
     resp = client.get("/api/providers/oauth", headers=HEADERS)
     assert resp.status_code == 200, resp.text
     providers = {p["id"]: p for p in resp.json()["providers"]}
+
+    assert providers["google-antigravity"]["flow"] == "external"
+    assert providers["google-antigravity"]["disconnectable"] is False
+    assert "provider's CLI" in providers["google-antigravity"]["disconnect_hint"]
 
     assert providers["qwen-oauth"]["flow"] == "external"
     assert providers["qwen-oauth"]["disconnectable"] is False
