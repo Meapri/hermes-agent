@@ -5015,7 +5015,7 @@ _OAUTH_PROVIDER_CATALOG: tuple[Dict[str, Any], ...] = (
     {
         "id": "google-antigravity",
         "name": "Google Antigravity",
-        "flow": "external",
+        "flow": "pkce",
         "cli_command": "hermes auth add google-antigravity",
         "docs_url": "https://antigravity.google",
         "status_fn": None,  # dispatched via auth.get_antigravity_oauth_auth_status
@@ -5511,6 +5511,99 @@ def _submit_anthropic_pkce(session_id: str, code_input: str) -> Dict[str, Any]:
     with _oauth_sessions_lock:
         sess["status"] = "approved"
     _log.info("oauth/pkce: anthropic login completed (session=%s)", session_id)
+    return {"ok": True, "status": "approved"}
+
+
+def _start_antigravity_pkce() -> Dict[str, Any]:
+    """Begin the Google Antigravity OAuth flow for Desktop."""
+    from agent import google_antigravity_oauth as agauth
+
+    client_id = agauth._get_client_id()
+    if not client_id:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Google Antigravity OAuth client could not be resolved. "
+                "Install or configure the Antigravity CLI, then try again."
+            ),
+        )
+    verifier, challenge = agauth.google_oauth._generate_pkce_pair()
+    state = secrets.token_urlsafe(16)
+    sid, sess = _new_oauth_session("google-antigravity", "pkce")
+    sess["verifier"] = verifier
+    sess["state"] = state
+    sess["client_id"] = client_id
+    auth_url = agauth._build_antigravity_auth_url(
+        client_id=client_id,
+        code_challenge=challenge,
+        state=state,
+    )
+    return {
+        "session_id": sid,
+        "flow": "pkce",
+        "auth_url": auth_url,
+        "expires_in": _OAUTH_SESSION_TTL_SECONDS,
+    }
+
+
+def _submit_antigravity_pkce(session_id: str, code_input: str) -> Dict[str, Any]:
+    """Exchange a Google Antigravity authorization code and persist credentials."""
+    from agent import google_antigravity_oauth as agauth
+
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if not sess or sess["provider"] != "google-antigravity" or sess["flow"] != "pkce":
+        raise HTTPException(status_code=404, detail="Unknown or expired session")
+    if sess["status"] != "pending":
+        return {"ok": False, "status": sess["status"], "message": sess.get("error_message")}
+
+    try:
+        code = agauth._extract_authorization_code(
+            code_input,
+            expected_state=str(sess.get("state") or ""),
+        )
+        if not code:
+            return {"ok": False, "status": "error", "message": "No code provided"}
+        project_id = agauth.resolve_project_id_from_env()
+        client_secret = agauth._get_client_secret()
+        token_resp = agauth.google_oauth.exchange_code(
+            code,
+            str(sess["verifier"]),
+            agauth.ANTIGRAVITY_REDIRECT_URI,
+            client_id=str(sess["client_id"]),
+            client_secret=client_secret,
+        )
+        with agauth._antigravity_profile():
+            creds = agauth.google_oauth._persist_token_response(
+                token_resp,
+                project_id=project_id,
+            )
+        agauth._mirror_credentials_to_cli(creds)
+        if not project_id:
+            try:
+                from agent.google_code_assist import FREE_TIER_ID, load_code_assist
+
+                info = load_code_assist(creds.access_token, client_profile="antigravity")
+                discovered_project = info.cloudaicompanion_project
+                if discovered_project:
+                    effective_tier = info.effective_tier_id or info.current_tier_id
+                    managed_project = discovered_project if effective_tier == FREE_TIER_ID else ""
+                    agauth.update_project_ids(
+                        project_id=discovered_project,
+                        managed_project_id=managed_project,
+                    )
+            except Exception:
+                # Login should still succeed if project discovery is temporarily unavailable.
+                pass
+    except Exception as exc:
+        with _oauth_sessions_lock:
+            sess["status"] = "error"
+            sess["error_message"] = f"Google Antigravity token exchange failed: {exc}"
+        return {"ok": False, "status": "error", "message": sess["error_message"]}
+
+    with _oauth_sessions_lock:
+        sess["status"] = "approved"
+    _log.info("oauth/pkce: google-antigravity login completed (session=%s)", session_id)
     return {"ok": True, "status": "approved"}
 
 
@@ -6188,6 +6281,8 @@ async def start_oauth_login(provider_id: str, request: Request):
         # start function and an explicit branch here.
         if catalog_entry["flow"] == "pkce" and provider_id == "anthropic":
             return _start_anthropic_pkce()
+        if catalog_entry["flow"] == "pkce" and provider_id == "google-antigravity":
+            return _start_antigravity_pkce()
         if catalog_entry["flow"] == "device_code":
             return await _start_device_code_flow(provider_id)
         if catalog_entry["flow"] == "loopback" and provider_id == "xai-oauth":
@@ -6214,6 +6309,10 @@ async def submit_oauth_code(provider_id: str, body: OAuthSubmitBody, request: Re
     if provider_id == "anthropic":
         return await asyncio.get_running_loop().run_in_executor(
             None, _submit_anthropic_pkce, body.session_id, body.code,
+        )
+    if provider_id == "google-antigravity":
+        return await asyncio.get_running_loop().run_in_executor(
+            None, _submit_antigravity_pkce, body.session_id, body.code,
         )
     raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
 

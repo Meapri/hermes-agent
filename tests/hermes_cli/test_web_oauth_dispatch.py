@@ -337,14 +337,30 @@ def test_xai_oauth_listed_as_loopback_flow():
     assert "grok" in providers["xai-oauth"]["name"].lower()
 
 
-def test_google_antigravity_listed_as_external_oauth_flow():
+def test_google_antigravity_listed_as_pkce_oauth_flow():
     """Google Antigravity must appear in the desktop provider picker."""
     resp = client.get("/api/providers/oauth", headers=HEADERS)
     assert resp.status_code == 200, resp.text
     providers = {p["id"]: p for p in resp.json()["providers"]}
     assert "google-antigravity" in providers
-    assert providers["google-antigravity"]["flow"] == "external"
+    assert providers["google-antigravity"]["flow"] == "pkce"
     assert providers["google-antigravity"]["cli_command"] == "hermes auth add google-antigravity"
+
+
+def test_google_antigravity_pkce_start_returns_google_auth_url(monkeypatch):
+    """Desktop Antigravity setup should launch Google OAuth, not an API-key path."""
+    from agent import google_antigravity_oauth as agauth
+
+    monkeypatch.setattr(agauth, "_get_client_id", lambda: "client.apps.googleusercontent.com")
+    monkeypatch.setattr(agauth.google_oauth, "_generate_pkce_pair", lambda: ("verifier", "challenge"))
+
+    resp = client.post("/api/providers/oauth/google-antigravity/start", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["flow"] == "pkce"
+    assert "accounts.google.com" in body["auth_url"]
+    assert "client.apps.googleusercontent.com" in body["auth_url"]
+    assert "code_challenge=challenge" in body["auth_url"]
 
 
 def test_oauth_catalog_marks_external_providers_not_disconnectable():
@@ -352,10 +368,6 @@ def test_oauth_catalog_marks_external_providers_not_disconnectable():
     resp = client.get("/api/providers/oauth", headers=HEADERS)
     assert resp.status_code == 200, resp.text
     providers = {p["id"]: p for p in resp.json()["providers"]}
-
-    assert providers["google-antigravity"]["flow"] == "external"
-    assert providers["google-antigravity"]["disconnectable"] is False
-    assert "provider's CLI" in providers["google-antigravity"]["disconnect_hint"]
 
     assert providers["qwen-oauth"]["flow"] == "external"
     assert providers["qwen-oauth"]["disconnectable"] is False
