@@ -116,6 +116,32 @@ async def test_rich_happy_path_sends_raw_markdown():
 
 
 @pytest.mark.asyncio
+async def test_plain_markdown_uses_legacy_markdownv2_path():
+    """Basic markdown is safer on the mature MarkdownV2 converter.
+
+    ``sendRichMessage`` only proves that Telegram accepted a raw-markdown
+    payload; if a client does not render that markdown, users see literal
+    ``**bold**`` markers. Rich delivery is reserved for rich-only constructs
+    such as tables/task lists/details/math.
+    """
+    adapter = _make_adapter()
+
+    result = await adapter.send(
+        "12345",
+        "Plain **bold** text and [docs](https://example.com).",
+    )
+
+    assert result.success is True
+    bot = adapter._bot
+    assert bot is not None
+    bot.do_api_request.assert_not_called()
+    bot.send_message.assert_awaited()
+    kwargs = bot.send_message.await_args.kwargs
+    assert kwargs["parse_mode"] is not None
+    assert kwargs["text"] != "Plain **bold** text and [docs](https://example.com)."
+
+
+@pytest.mark.asyncio
 async def test_details_with_math_skips_rich_send_to_avoid_tdesktop_crash():
     adapter = _make_adapter()
 
@@ -244,7 +270,9 @@ async def test_rich_limit_is_characters_not_bytes():
     assert len(cjk.encode("utf-8")) > TelegramAdapter.RICH_MESSAGE_MAX_BYTES
     assert len(cjk) <= TelegramAdapter.RICH_MESSAGE_MAX_CHARS
 
-    result = await adapter.send("12345", cjk)
+    content = f"| Text | Status |\n|---|---|\n| {cjk} | ok |"
+
+    result = await adapter.send("12345", content)
 
     assert result.success is True
     bot = adapter._bot
@@ -324,7 +352,10 @@ async def test_real_ptb_endpoint_missing_falls_back_and_latches_off(exc):
 async def test_rich_payload_preserves_link_preview_disable():
     adapter = _make_adapter(extra={"disable_link_previews": True})
 
-    result = await adapter.send("12345", "See https://example.com")
+    result = await adapter.send(
+        "12345",
+        "| Link | Status |\n|---|---|\n| https://example.com | ok |",
+    )
 
     assert result.success is True
     api_kwargs = _rich_api_kwargs(adapter)
@@ -481,6 +512,27 @@ async def test_rich_draft_happy_path_sends_raw_markdown():
     assert api_kwargs["rich_message"]["markdown"] == RICH_CONTENT
     # Legacy plain-text draft must not run when rich draft succeeds.
     adapter._bot.send_message_draft.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_plain_markdown_draft_uses_legacy_markdownv2_path():
+    adapter = _make_adapter()
+    adapter._bot.do_api_request = AsyncMock(return_value=True)
+
+    result = await adapter.send_draft(
+        "12345",
+        draft_id=7,
+        content="Draft with **bold** text.",
+    )
+
+    assert result.success is True
+    bot = adapter._bot
+    assert bot is not None
+    bot.do_api_request.assert_not_called()
+    bot.send_message_draft.assert_awaited_once()
+    kwargs = bot.send_message_draft.await_args.kwargs
+    assert kwargs["parse_mode"] is not None
+    assert kwargs["text"] != "Draft with **bold** text."
 
 
 @pytest.mark.asyncio

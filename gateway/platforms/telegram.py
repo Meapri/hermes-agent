@@ -962,6 +962,20 @@ class TelegramAdapter(BasePlatformAdapter):
         r"int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
         re.IGNORECASE | re.DOTALL,
     )
+    _RICH_TASK_LIST_RE = re.compile(r"^\s{0,3}[-*+]\s+\[[ xX]\]\s+", re.MULTILINE)
+    _RICH_HTML_BLOCK_RE = re.compile(
+        r"</?(?:details|summary|sub|sup|mark|ins|u)\b",
+        re.IGNORECASE,
+    )
+    _RICH_MATH_RE = re.compile(
+        r"(\$\$.*?\$\$|"
+        r"\\\[.*?\\\]|"
+        r"\\\(.*?\\\)|"
+        r"\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|"
+        r"int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
+        re.IGNORECASE | re.DOTALL,
+    )
+    _RICH_FOOTNOTE_RE = re.compile(r"(^\s*\[\^[^\]\n]+\]:|\[\^[^\]\n]+\])", re.MULTILINE)
 
     def _has_telegram_desktop_details_math_crash_shape(self, content: str) -> bool:
         """Return True for rich-message details+math content that crashes TDesktop.
@@ -979,6 +993,34 @@ class TelegramAdapter(BasePlatformAdapter):
                 return True
         return False
 
+    def _needs_rich_message(self, content: str) -> bool:
+        """Return True when content uses constructs the legacy Telegram
+        MarkdownV2 path cannot render well.
+
+        Ordinary markdown (``**bold**``, headings, links, inline/fenced code)
+        is safer on the mature ``format_message`` path. Sending every final
+        reply through ``sendRichMessage`` with raw markdown means Hermes only
+        learns that Telegram accepted the API call, not that each client
+        rendered the markdown as intended; when that assumption fails users see
+        raw markers like ``**bold**``. Keep rich messages for constructs that
+        actually need the richer renderer.
+        """
+        if not content:
+            return False
+        if self._RICH_TASK_LIST_RE.search(content):
+            return True
+        if self._RICH_HTML_BLOCK_RE.search(content):
+            return True
+        if self._RICH_MATH_RE.search(content):
+            return True
+        if self._RICH_FOOTNOTE_RE.search(content):
+            return True
+        lines = content.splitlines()
+        for idx, line in enumerate(lines[:-1]):
+            if "|" in line and _TABLE_SEPARATOR_RE.match(lines[idx + 1]):
+                return True
+        return False
+
     def _should_attempt_rich(
         self, content: str, metadata: Optional[Dict[str, Any]] = None
     ) -> bool:
@@ -988,6 +1030,7 @@ class TelegramAdapter(BasePlatformAdapter):
             and not (metadata or {}).get("expect_edits")
             and content
             and content.strip()
+            and self._needs_rich_message(content)
             and not self._has_telegram_desktop_details_math_crash_shape(content)
             and self._content_fits_rich_limits(content)
             and self._bot_supports_rich()
@@ -1214,6 +1257,7 @@ class TelegramAdapter(BasePlatformAdapter):
             and not getattr(self, "_rich_draft_disabled", False)
             and content
             and content.strip()
+            and self._needs_rich_message(content)
             and not self._has_telegram_desktop_details_math_crash_shape(content)
             and self._content_fits_rich_limits(content)
             and self._bot_supports_rich()
