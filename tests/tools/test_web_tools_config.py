@@ -532,6 +532,7 @@ class TestWebSearchSchema:
 
         with patch("tools.web_tools._get_search_backend", return_value="parallel"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
+             patch("agent.web_search_registry.list_providers", return_value=[fake_provider]), \
              patch("tools.interrupt.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call"), \
              patch.object(tools.web_tools._debug, "save"):
@@ -560,6 +561,7 @@ class TestWebSearchErrorHandling:
 
         with patch("tools.web_tools._get_search_backend", return_value="firecrawl"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
+             patch("agent.web_search_registry.list_providers", return_value=[fake_provider]), \
              patch("tools.interrupt.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call") as mock_log_call, \
              patch.object(tools.web_tools._debug, "save"):
@@ -575,6 +577,55 @@ class TestWebSearchErrorHandling:
         assert "exception_type" not in result
         assert "exception_chain" not in result
         assert "traceback" not in result
+
+    def test_search_error_uses_available_fallback_provider(self):
+        import tools.web_tools
+
+        primary = MagicMock(
+            name="GoogleAntigravityWebSearchProvider",
+            supports_search=MagicMock(return_value=True),
+            is_available=MagicMock(return_value=True),
+        )
+        primary.name = "google-antigravity"
+        primary.search.return_value = {
+            "success": False,
+            "error": "Google Antigravity grounded search returned no parseable results",
+        }
+
+        fallback = MagicMock(
+            name="XAIWebSearchProvider",
+            supports_search=MagicMock(return_value=True),
+            is_available=MagicMock(return_value=True),
+        )
+        fallback.name = "xai"
+        fallback.search.return_value = {
+            "success": True,
+            "data": {
+                "web": [
+                    {
+                        "title": "NVIDIA RTX Spark",
+                        "url": "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+                        "description": "Official page",
+                        "position": 1,
+                    }
+                ]
+            },
+        }
+
+        with patch("tools.web_tools._get_search_backend", return_value="google-antigravity"), \
+             patch("agent.web_search_registry.get_provider", return_value=primary), \
+             patch("agent.web_search_registry.list_providers", return_value=[primary, fallback]), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch.object(tools.web_tools._debug, "log_call"), \
+             patch.object(tools.web_tools._debug, "save"):
+            result = json.loads(tools.web_tools.web_search_tool("test query", limit=3))
+
+        assert result["success"] is True
+        assert result["data"]["web"][0]["url"] == (
+            "https://www.nvidia.com/en-us/products/workstations/rtx-spark/"
+        )
+        primary.search.assert_called_once_with("test query", 3)
+        fallback.search.assert_called_once_with("test query", 3)
 
 
 class TestWebExtractProviderSelection:

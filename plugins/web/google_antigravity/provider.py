@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.5-flash"
 DEFAULT_TIMEOUT = 90
+GOOGLE_GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}", re.MULTILINE)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{1,240})\]\((https?://[^)\s]+)\)")
 _URL_RE = re.compile(r"https?://[^\s<>)\]\}\"',]+")
@@ -94,6 +95,64 @@ def _extract_text(response: Any) -> str:
 
 def _clean_url(url: str) -> str:
     return str(url or "").strip().strip("`'\".,;:)]}>")
+
+
+def _is_google_grounding_redirect(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc == GOOGLE_GROUNDING_REDIRECT_HOST
+        and parsed.path.startswith("/grounding-api-redirect/")
+    )
+
+
+def _resolve_google_grounding_redirect(url: str, *, timeout: float = 5.0) -> str:
+    """Resolve Vertex AI grounding redirect URLs to their source URL.
+
+    Google Search grounding often returns citation URLs under
+    ``vertexaisearch.cloud.google.com/grounding-api-redirect``. Those links are
+    valid for browsers, but they are a poor search-tool contract: extraction
+    backends and chat clients see the Google redirect host instead of the
+    actual source. Resolve only this known HTTPS redirect host and keep the
+    original URL on any network or redirect anomaly.
+    """
+    cleaned = _clean_url(url)
+    if not _is_google_grounding_redirect(cleaned):
+        return cleaned
+    try:
+        import httpx
+
+        with httpx.Client(
+            timeout=timeout,
+            follow_redirects=False,
+            headers={"User-Agent": "Hermes/1.0"},
+        ) as client:
+            response = client.get(cleaned)
+        location = _clean_url(response.headers.get("location") or "")
+        if location.startswith(("http://", "https://")):
+            return location
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not resolve Google grounding redirect %s: %s", cleaned, exc)
+    return cleaned
+
+
+def _resolve_result_redirects(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    resolved: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        next_item = dict(item)
+        next_item["url"] = _resolve_google_grounding_redirect(str(next_item.get("url") or ""))
+        if not next_item["url"] or next_item["url"] in seen_urls:
+            continue
+        seen_urls.add(next_item["url"])
+        next_item["position"] = len(resolved) + 1
+        resolved.append(next_item)
+    return resolved
 
 
 def _fallback_title_for_url(url: str) -> str:
@@ -436,6 +495,7 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                 logger.warning("Google Antigravity grounded search attempt failed: %s", exc)
                 continue
             if results:
+                results = _resolve_result_redirects(results)
                 logger.info(
                     "Google Antigravity grounded search '%s': %d results%s",
                     query,

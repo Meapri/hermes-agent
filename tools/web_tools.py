@@ -883,6 +883,65 @@ def _ensure_web_plugins_loaded() -> None:
         logger.warning("Web plugin discovery failed (non-fatal): %s", exc)
 
 
+_WEB_SEARCH_FALLBACK_ORDER = (
+    "firecrawl",
+    "parallel",
+    "tavily",
+    "exa",
+    "xai",
+    "searxng",
+    "brave-free",
+    "ddgs",
+    "google-antigravity",
+)
+
+
+def _search_provider_available(provider: Any) -> bool:
+    """Return whether a provider can be used as a fallback search backend."""
+    try:
+        return bool(provider.is_available())
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("provider %s.is_available() raised %s", provider.name, exc)
+        return False
+
+
+def _fallback_search_providers(primary_name: Optional[str]) -> list[Any]:
+    """Return available search providers excluding the provider already tried."""
+    from agent.web_search_registry import list_providers
+
+    primary = str(primary_name or "").strip()
+    candidates = []
+    for provider in list_providers():
+        name = str(getattr(provider, "name", "") or "").strip()
+        if not name or name == primary:
+            continue
+        try:
+            supports_search = bool(provider.supports_search())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("provider %s.supports_search() raised %s", name, exc)
+            continue
+        if supports_search and _search_provider_available(provider):
+            candidates.append(provider)
+
+    order = {name: idx for idx, name in enumerate(_WEB_SEARCH_FALLBACK_ORDER)}
+    return sorted(
+        candidates,
+        key=lambda p: (order.get(p.name, len(order)), p.name),
+    )
+
+
+def _should_fallback_search(provider_name: str, response_data: Dict[str, Any]) -> bool:
+    """Fallback only for transient Google Grounding result-shape failures."""
+    if provider_name != "google-antigravity":
+        return False
+    error = str(response_data.get("error") or "").lower()
+    return (
+        "no parseable results" in error
+        or "returned no results" in error
+        or "grounded search failed" in error
+    )
+
+
 def web_search_tool(query: str, limit: int = 5) -> str:
     """
     Search the web for information using available search API backend.
@@ -966,11 +1025,57 @@ def web_search_tool(query: str, limit: int = 5) -> str:
                 ),
             }
         else:
-            logger.info(
-                "Web search via %s: '%s' (limit: %d)",
-                provider.name, query, limit,
-            )
-            response_data = provider.search(query, limit)
+            response_data = None
+            last_error: Optional[str] = None
+            providers_to_try = [provider]
+            seen_provider_names: set[str] = set()
+
+            while providers_to_try:
+                candidate = providers_to_try.pop(0)
+                provider_name = str(getattr(candidate, "name", "") or "").strip()
+                if not provider_name or provider_name in seen_provider_names:
+                    continue
+                seen_provider_names.add(provider_name)
+
+                logger.info(
+                    "Web search via %s: '%s' (limit: %d)",
+                    provider_name, query, limit,
+                )
+                try:
+                    candidate_response = candidate.search(query, limit)
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(str(exc)) from exc
+
+                if candidate_response.get("success") is True:
+                    response_data = candidate_response
+                    if provider_name != provider.name:
+                        logger.info(
+                            "Web search succeeded via fallback provider %s",
+                            provider_name,
+                        )
+                    break
+
+                last_error = str(
+                    candidate_response.get("error")
+                    or f"Search provider {provider_name} failed"
+                )
+                response_data = candidate_response
+                if (
+                    provider_name == provider.name
+                    and _should_fallback_search(provider_name, candidate_response)
+                ):
+                    providers_to_try.extend(_fallback_search_providers(provider.name))
+                logger.warning(
+                    "Web search provider %s returned failure; trying fallback if available: %s",
+                    provider_name,
+                    last_error,
+                )
+
+            if response_data is None:
+                response_data = {
+                    "success": False,
+                    "error": last_error or "No web search provider configured.",
+                }
 
         debug_call_data["results_count"] = len(response_data.get("data", {}).get("web", []))
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)

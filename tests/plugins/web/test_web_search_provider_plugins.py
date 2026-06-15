@@ -266,6 +266,48 @@ class TestGoogleAntigravityParsing:
         ]
         assert results[0]["title"] == "NVIDIA RTX Spark"
 
+    def test_google_grounding_redirect_resolution(self, monkeypatch) -> None:
+        from plugins.web.google_antigravity.provider import _resolve_result_redirects
+
+        class _Response:
+            headers = {"location": "https://www.nvidia.com/en-us/products/workstations/rtx-spark/"}
+
+        class _Client:
+            def __init__(self, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def get(self, url):
+                assert url.startswith(
+                    "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
+                )
+                return _Response()
+
+        monkeypatch.setattr("httpx.Client", _Client)
+
+        results = _resolve_result_redirects([
+            {
+                "title": "NVIDIA RTX Spark",
+                "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ",
+                "description": "Official page",
+                "position": 1,
+            }
+        ])
+
+        assert results == [
+            {
+                "title": "NVIDIA RTX Spark",
+                "url": "https://www.nvidia.com/en-us/products/workstations/rtx-spark/",
+                "description": "Official page",
+                "position": 1,
+            }
+        ]
+
 
 # ---------------------------------------------------------------------------
 # is_available() behavior
