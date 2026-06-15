@@ -5015,7 +5015,7 @@ _OAUTH_PROVIDER_CATALOG: tuple[Dict[str, Any], ...] = (
     {
         "id": "google-antigravity",
         "name": "Google Antigravity",
-        "flow": "pkce",
+        "flow": "external",
         "cli_command": "hermes auth add google-antigravity",
         "docs_url": "https://antigravity.google",
         "status_fn": None,  # dispatched via auth.get_antigravity_oauth_auth_status
@@ -6281,8 +6281,6 @@ async def start_oauth_login(provider_id: str, request: Request):
         # start function and an explicit branch here.
         if catalog_entry["flow"] == "pkce" and provider_id == "anthropic":
             return _start_anthropic_pkce()
-        if catalog_entry["flow"] == "pkce" and provider_id == "google-antigravity":
-            return _start_antigravity_pkce()
         if catalog_entry["flow"] == "device_code":
             return await _start_device_code_flow(provider_id)
         if catalog_entry["flow"] == "loopback" and provider_id == "xai-oauth":
@@ -6309,10 +6307,6 @@ async def submit_oauth_code(provider_id: str, body: OAuthSubmitBody, request: Re
     if provider_id == "anthropic":
         return await asyncio.get_running_loop().run_in_executor(
             None, _submit_anthropic_pkce, body.session_id, body.code,
-        )
-    if provider_id == "google-antigravity":
-        return await asyncio.get_running_loop().run_in_executor(
-            None, _submit_antigravity_pkce, body.session_id, body.code,
         )
     raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
 
