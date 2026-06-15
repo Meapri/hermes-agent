@@ -208,6 +208,31 @@ class TestGoogleAntigravityParsing:
         ]
         assert results[0]["title"] == "NVIDIA RTX Spark"
 
+    def test_parse_jsonish_results_with_unescaped_description_newline(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_results
+
+        text = (
+            '{"results":[{"title":"Slim Laptops & Small Desktops | NVIDIA RTX Spark",'
+            '"url":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFQEz0D",'
+            '"description":"Official NVIDIA product page for the RTX Spark superchip, featuring a 20-core Grace\n'
+            'CPU and Blackwell RTX GPU."}]}'
+        )
+
+        results = _parse_results(text, limit=5)
+        assert results[0]["title"] == "Slim Laptops & Small Desktops | NVIDIA RTX Spark"
+        assert results[0]["url"] == "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFQEz0D"
+
+    def test_plain_url_fallback_stops_at_json_quote(self) -> None:
+        from plugins.web.google_antigravity.provider import _parse_results
+
+        text = (
+            '"url":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFQEz0D",'
+            '"description":"Official NVIDIA product page"'
+        )
+
+        results = _parse_results(text, limit=5)
+        assert results[0]["url"] == "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFQEz0D"
+
     def test_parse_response_metadata_fallback(self) -> None:
         from plugins.web.google_antigravity.provider import _parse_response_metadata_results
 

@@ -22,7 +22,13 @@ DEFAULT_MODEL = "gemini-3.5-flash"
 DEFAULT_TIMEOUT = 90
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}", re.MULTILINE)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{1,240})\]\((https?://[^)\s]+)\)")
-_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+_URL_RE = re.compile(r"https?://[^\s<>)\]\}\"',]+")
+_JSONISH_RESULT_RE = re.compile(
+    r'"title"\s*:\s*"(?P<title>[^"]{1,500})"\s*,\s*'
+    r'"url"\s*:\s*"(?P<url>https?://[^"\s]+)"'
+    r'(?:\s*,\s*"description"\s*:\s*"(?P<description>[\s\S]{0,1000}?)(?:"\s*[,}]))?',
+    re.MULTILINE,
+)
 _TITLE_KEYS = {
     "title",
     "text",
@@ -142,6 +148,35 @@ def _parse_link_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     return cleaned
 
 
+def _parse_jsonish_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
+    """Parse nearly-JSON search results when strings contain invalid newlines.
+
+    Grounding sometimes returns the requested JSON shape with unescaped
+    newlines inside ``description`` strings. Strict JSON parsing rejects that,
+    but the title/url pairs are still usable.
+    """
+    cleaned: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for match in _JSONISH_RESULT_RE.finditer(text or ""):
+        url = _clean_url(match.group("url"))
+        if not url or url in seen_urls or not url.startswith(("http://", "https://")):
+            continue
+        seen_urls.add(url)
+        title = re.sub(r"\s+", " ", match.group("title") or "").strip()
+        description = re.sub(r"\s+", " ", match.group("description") or "").strip()
+        cleaned.append(
+            {
+                "title": title[:240] or _fallback_title_for_url(url),
+                "url": url,
+                "description": description[:240],
+                "position": len(cleaned) + 1,
+            }
+        )
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
 def _iter_response_values(value: Any):
     """Yield nested values from SDK objects, dicts, lists, and dataclasses."""
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -248,7 +283,7 @@ def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
             payload = _decode_first_json_value(text)
         except json.JSONDecodeError:
             logger.warning("Google Antigravity search returned non-JSON text: %s", text[:500])
-            return _parse_link_results(text, limit=limit)
+            return _parse_jsonish_results(text, limit=limit) or _parse_link_results(text, limit=limit)
 
     results = payload.get("results") if isinstance(payload, dict) else payload
     if not isinstance(results, list):
@@ -281,7 +316,7 @@ def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
             break
     if cleaned:
         return cleaned
-    return _parse_link_results(text, limit=limit)
+    return _parse_jsonish_results(text, limit=limit) or _parse_link_results(text, limit=limit)
 
 
 def _build_prompt(query: str, limit: int) -> str:
