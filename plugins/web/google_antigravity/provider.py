@@ -319,7 +319,18 @@ def _parse_results(text: str, *, limit: int) -> List[Dict[str, Any]]:
     return _parse_jsonish_results(text, limit=limit) or _parse_link_results(text, limit=limit)
 
 
-def _build_prompt(query: str, limit: int) -> str:
+def _build_prompt(query: str, limit: int, *, compact: bool = False) -> str:
+    if compact:
+        return (
+            "Use Google Search grounding to find current, relevant web results for "
+            "the query below. Return compact JSON only, with no markdown or prose.\n\n"
+            "Schema:\n"
+            '{"results":[{"title":"string","url":"https://..."}]}\n\n'
+            f"Return up to {min(limit, 3)} distinct results. Prefer official or primary "
+            "sources when possible. Do not include descriptions or snippets. "
+            "Do not invent URLs. Complete every URL string.\n\n"
+            f"Query: {query}"
+        )
     return (
         "Use Google Search grounding to find current, relevant web results for "
         "the query below. Return JSON only, with no markdown or prose.\n\n"
@@ -330,6 +341,14 @@ def _build_prompt(query: str, limit: int) -> str:
         "Do not invent URLs. Keep each description under 240 characters.\n\n"
         f"Query: {query}"
     )
+
+
+def _simplify_query(query: str) -> str:
+    """Remove boolean/search-operator noise for a retry query."""
+    simplified = re.sub(r"\b(OR|AND|vs\\.?|versus)\b", " ", query, flags=re.IGNORECASE)
+    simplified = simplified.replace('"', " ")
+    simplified = re.sub(r"\s+", " ", simplified).strip()
+    return simplified or query
 
 
 class GoogleAntigravityWebSearchProvider(WebSearchProvider):
@@ -373,17 +392,7 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
 
         try:
             from agent.google_antigravity_adapter import GoogleAntigravityClient
-
             client = GoogleAntigravityClient(model=model)
-            response = client._create_chat_completion(
-                model=model,
-                messages=[{"role": "user", "content": _build_prompt(query, limit)}],
-                stream=False,
-                max_tokens=4096,
-                timeout=timeout,
-                tools=[{"google_search": {}}],
-                extra_body={"thinking_config": {"includeThoughts": False}},
-            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Google Antigravity grounded search failed: %s", exc)
             return {
@@ -395,17 +404,59 @@ class GoogleAntigravityWebSearchProvider(WebSearchProvider):
                 ),
             }
 
-        results = _parse_results(_extract_text(response), limit=limit)
-        if not results:
-            results = _parse_response_metadata_results(response, limit=limit)
-        if not results:
+        def _attempt(attempt_query: str, attempt_limit: int, *, compact: bool = False) -> List[Dict[str, Any]]:
+            response = client._create_chat_completion(
+                model=model,
+                messages=[{"role": "user", "content": _build_prompt(attempt_query, attempt_limit, compact=compact)}],
+                stream=False,
+                max_tokens=8192,
+                timeout=timeout,
+                tools=[{"google_search": {}}],
+                extra_body={"thinking_config": {"includeThoughts": False}},
+            )
+            parsed = _parse_results(_extract_text(response), limit=attempt_limit)
+            if not parsed:
+                parsed = _parse_response_metadata_results(response, limit=attempt_limit)
+            return parsed
+
+        attempts = [
+            (query, limit, False),
+            (query, min(limit, 3), True),
+        ]
+        simplified_query = _simplify_query(query)
+        if simplified_query != query:
+            attempts.append((simplified_query, min(limit, 3), True))
+
+        last_exc: Exception | None = None
+        for attempt_query, attempt_limit, compact in attempts:
+            try:
+                results = _attempt(attempt_query, attempt_limit, compact=compact)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                logger.warning("Google Antigravity grounded search attempt failed: %s", exc)
+                continue
+            if results:
+                logger.info(
+                    "Google Antigravity grounded search '%s': %d results%s",
+                    query,
+                    len(results),
+                    " (fallback)" if (attempt_query != query or compact) else "",
+                )
+                return {"success": True, "data": {"web": results}}
+
+        if last_exc is not None:
             return {
                 "success": False,
-                "error": "Google Antigravity grounded search returned no parseable results",
+                "error": (
+                    "Google Antigravity grounded search failed. "
+                    "Run `hermes auth add google-antigravity` if credentials are missing. "
+                    f"Details: {last_exc}"
+                ),
             }
-
-        logger.info("Google Antigravity grounded search '%s': %d results", query, len(results))
-        return {"success": True, "data": {"web": results}}
+        return {
+            "success": False,
+            "error": "Google Antigravity grounded search returned no parseable results",
+        }
 
     def get_setup_schema(self) -> Dict[str, Any]:
         return {
